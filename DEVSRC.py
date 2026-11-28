@@ -57,8 +57,8 @@ TOKEN = "9286257137:AAEg8P3fD6K8pJPgf_d0os6hBSTISs2aPcI" #bot token dalo yeha
 OWNER_ID = 8970077719 #yha tumhra chat id dalo
 ADMIN_ID = 8970077719 #yeha koi admin ya tumhara chat id dalo
 YOUR_USERNAME = "@LEON_KING01" #yeha tumhra username dala
-UPDATE_CHANNEL = 'https://t.me/shinzu_updates' #yeha chnl link dalo''
-FORCE_JOIN_CHANNELS = {
+UPDATE_CHANNEL = 'https://t.me/AG_NIKKU' #yeha chnl link dalo''
+FORCE_JOIN_CHANNELS = {https://t.me/AG_NIKKU
 
 }
 
