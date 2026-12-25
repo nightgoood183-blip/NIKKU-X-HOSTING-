@@ -17,10 +17,10 @@ from telegram.ext import (
 # Set BOT_TOKEN and ADMIN_IDS in your hosting environment.
 # Example:
 # BOT_TOKEN = "123456:ABC..."
-# ADMIN_IDS = "9260949324,7431977992"
+# ADMIN_IDS = "123456789,987654321"
 # =========================================================
 BOT_TOKEN = os.getenv("BOT_TOKEN", "PASTE_BOT_TOKEN_HERE")
-ADMIN_IDS_RAW = os.getenv("ADMIN_IDS", "PASTE_ADMIN_ID_HERE")
+ADMIN_IDS_RAW = os.getenv("9260949324", "7431977992")
 DB_PATH = os.getenv("DB_PATH", "file_store.db")
 PAGE_SIZE = 8
 
