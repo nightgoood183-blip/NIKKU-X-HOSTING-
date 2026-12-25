@@ -29,7 +29,7 @@ OWNER_USERNAME = getattr(config, "OWNER_USERNAME", "").strip().lstrip("@")
 DB = getattr(config, "DB_PATH", "arslan_tools.db")
 PAGE_SIZE = 7
 
-ADD_NAME, ADD_DESC, ADD_URL, EDIT_PICK, EDIT_NAME, EDIT_DESC, EDIT_URL, DEL_PICK, CAT_NAME = range(9)
+ADD_NAME, ADD_DESC, ADD_URL, EDIT_PICK, EDIT_NAME, EDIT_DESC, EDIT_URL, DEL_PICK, CAT_NAME, MANAGE_ID, FORCE_CHANNEL = range(11)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("arslan-bot")
@@ -54,6 +54,17 @@ def init_db():
             first_name TEXT,
             username TEXT,
             joined_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)""")
+        c.execute("""CREATE TABLE IF NOT EXISTS admins(
+            user_id INTEGER PRIMARY KEY,
+            added_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)""")
+        c.execute("""CREATE TABLE IF NOT EXISTS banned_users(
+            user_id INTEGER PRIMARY KEY,
+            banned_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)""")
+        c.execute("""CREATE TABLE IF NOT EXISTS settings(
+            key TEXT PRIMARY KEY, value TEXT NOT NULL)""")
+        c.execute("""CREATE TABLE IF NOT EXISTS force_channels(
+            chat_id TEXT PRIMARY KEY, invite_url TEXT NOT NULL)""")
+        c.execute("INSERT OR IGNORE INTO settings(key,value) VALUES('bot_enabled','1')")
         defaults = ["Video Editing", "AI Tools", "YouTube Tools", "Photo Editing", "PDF & Productivity"]
         for name in defaults:
             c.execute("INSERT OR IGNORE INTO categories(name) VALUES(?)", (name,))
@@ -74,7 +85,38 @@ def init_db():
                           (cid, name, desc, url))
 
 def admin(uid):
+    if uid == ADMIN_ID:
+        return True
+    with connect() as c:
+        return c.execute("SELECT 1 FROM admins WHERE user_id=?", (uid,)).fetchone() is not None
+
+def owner(uid):
     return uid == ADMIN_ID
+
+def is_banned(uid):
+    with connect() as c:
+        return c.execute("SELECT 1 FROM banned_users WHERE user_id=?", (uid,)).fetchone() is not None
+
+def bot_enabled():
+    with connect() as c:
+        row = c.execute("SELECT value FROM settings WHERE key='bot_enabled'").fetchone()
+    return bool(row and row[0] == "1")
+
+def force_channels():
+    with connect() as c:
+        return c.execute("SELECT chat_id, invite_url FROM force_channels ORDER BY chat_id").fetchall()
+
+async def join_check(uid, context):
+    missing = []
+    for chat_id, invite_url in force_channels():
+        try:
+            member = await context.bot.get_chat_member(chat_id=chat_id, user_id=uid)
+            if member.status in ("left", "kicked"):
+                missing.append(invite_url)
+        except Exception:
+            log.exception("Force-join check failed for %s", chat_id)
+            missing.append(invite_url)
+    return missing
 
 def remember_user(update):
     u = update.effective_user
@@ -106,7 +148,7 @@ def home_kb(uid):
     if OWNER_USERNAME:
         rows.append([InlineKeyboardButton("📩 OWNER CONTACT", url=f"https://t.me/{OWNER_USERNAME}")])
     if admin(uid):
-        rows.append([InlineKeyboardButton("👑 OWNER ADMIN PANEL", callback_data="admin")])
+        rows.append([InlineKeyboardButton("👑 ADMIN PANEL", callback_data="admin")])
     return InlineKeyboardMarkup(rows)
 
 def admin_kb():
@@ -116,11 +158,28 @@ def admin_kb():
          InlineKeyboardButton("🗑 DELETE TOOL", callback_data="adm:delete")],
         [InlineKeyboardButton("📂 ADD CATEGORY", callback_data="adm:category")],
         [InlineKeyboardButton("📋 VIEW ALL TOOLS", callback_data="adm:list")],
+        [InlineKeyboardButton("👥 ALL USERS", callback_data="adm:users")],
+        [InlineKeyboardButton("➕ ADD ADMIN", callback_data="adm:addadmin"),
+         InlineKeyboardButton("➖ REMOVE ADMIN", callback_data="adm:removeadmin")],
+        [InlineKeyboardButton("🚫 BAN USER", callback_data="adm:ban"),
+         InlineKeyboardButton("♻️ UNBAN USER", callback_data="adm:unban")],
+        [InlineKeyboardButton("📢 FORCE JOIN CHANNELS", callback_data="adm:force")],
+        [InlineKeyboardButton("🟢/🔴 BOT ON / OFF", callback_data="adm:togglebot")],
         [InlineKeyboardButton("🏠 MAIN MENU", callback_data="home")],
     ])
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if is_banned(update.effective_user.id):
+        return await update.message.reply_text("⛔ You are blocked from using this bot.")
     remember_user(update)
+    if not bot_enabled() and not admin(update.effective_user.id):
+        return await update.message.reply_text("🔴 Bot is currently under maintenance. Please try again later.")
+    missing = await join_check(update.effective_user.id, context)
+    if missing and not admin(update.effective_user.id):
+        rows = [[InlineKeyboardButton("📢 JOIN CHANNEL", url=url)] for url in missing]
+        rows.append([InlineKeyboardButton("✅ I JOINED — CHECK", callback_data="checkjoin")])
+        return await update.message.reply_text("To use this bot, join the required channel(s) first:",
+                                               reply_markup=InlineKeyboardMarkup(rows))
     await update.message.reply_text(
         "👋 <b>WELCOME TO ARSLAN BOT</b>\n\n"
         "🧰 Useful tools in one place\n🎬 Video editing • 🤖 AI • ▶️ YouTube • 🖼 Photo editing\n\n"
@@ -138,14 +197,25 @@ async def home_cb(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await q.answer()
     uid = q.from_user.id
     data = q.data
-
+    if is_banned(uid) and not owner(uid):
+        return await q.answer("You are blocked from using this bot.", show_alert=True)
+    if data == "checkjoin":
+        missing = await join_check(uid, context)
+        if missing:
+            rows = [[InlineKeyboardButton("📢 JOIN CHANNEL", url=url)] for url in missing]
+            rows.append([InlineKeyboardButton("✅ I JOINED — CHECK", callback_data="checkjoin")])
+            return await q.edit_message_text("You still need to join all required channels:",
+                                             reply_markup=InlineKeyboardMarkup(rows))
+        return await q.edit_message_text("✅ Membership verified. Send /start to open the bot.")
+    if not bot_enabled() and not admin(uid) and data not in ("botstatus",):
+        return await q.answer("Bot is currently OFF for maintenance.", show_alert=True)
     if data == "home":
         await q.edit_message_text("🏠 <b>ARSLAN BOT — MAIN MENU</b>\nChoose an option:",
                                   parse_mode=ParseMode.HTML, reply_markup=home_kb(uid))
     elif data == "admin":
         if not admin(uid):
             return await q.answer("Owner only.", show_alert=True)
-        await q.edit_message_text("👑 <b>OWNER ADMIN PANEL</b>\nOnly your configured Telegram ID can manage this bot.",
+        await q.edit_message_text("👑 <b>OWNER ADMIN PANEL</b>\nAdded admins can manage tools. Only the main owner can manage admins and bans.",
                                   parse_mode=ParseMode.HTML, reply_markup=admin_kb())
     elif data.startswith("categories:"):
         page = int(data.split(":")[1])
@@ -202,12 +272,60 @@ async def home_cb(update: Update, context: ContextTypes.DEFAULT_TYPE):
         with connect() as c:
             users=c.execute("SELECT COUNT(*) FROM users").fetchone()[0]
             count=c.execute("SELECT COUNT(*) FROM tools").fetchone()[0]
-        await q.edit_message_text(f"🟢 <b>BOT STATUS: ONLINE</b>\n👥 Users: {users}\n🧰 Tools: {count}",
+        status = "ONLINE" if bot_enabled() else "OFFLINE / MAINTENANCE"
+        await q.edit_message_text(f"🤖 <b>BOT STATUS: {status}</b>\n👥 Users: {users}\n🧰 Tools: {count}",
             parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🏠 MAIN MENU",callback_data="home")]]))
     elif data.startswith("adm:"):
         if not admin(uid):
             return await q.answer("Owner only.", show_alert=True)
         action=data.split(":")[1]
+        if action == "togglebot":
+            if not owner(uid):
+                return await q.answer("Main owner only.", show_alert=True)
+            new_value = "0" if bot_enabled() else "1"
+            with connect() as c:
+                c.execute("UPDATE settings SET value=? WHERE key='bot_enabled'", (new_value,))
+            status = "🟢 ON" if new_value == "1" else "🔴 OFF"
+            return await q.edit_message_text(f"Bot status changed: {status}", reply_markup=admin_kb())
+        if action == "force":
+            if not owner(uid):
+                return await q.answer("Main owner only.", show_alert=True)
+            channels = force_channels()
+            lines = ["📢 <b>FORCE JOIN CHANNELS</b>"]
+            lines += [f"\n{escape(ch)} — {escape(url)}" for ch, url in channels]
+            lines.append("\n\nSend channel username/ID and invite URL in this format:\n@channel https://t.me/channel\n/cancel to stop.")
+            rows = [[InlineKeyboardButton("🗑 REMOVE CHANNEL", callback_data="adm:removeforce")]] if channels else []
+            await q.message.reply_text("\n".join(lines), parse_mode=ParseMode.HTML,
+                                       reply_markup=InlineKeyboardMarkup(rows) if rows else None)
+            context.user_data["manage_action"] = "force"
+            return FORCE_CHANNEL
+        if action == "removeforce":
+            if not owner(uid):
+                return await q.answer("Main owner only.", show_alert=True)
+            context.user_data["manage_action"] = "removeforce"
+            await q.message.reply_text("Send the channel username or ID to remove:")
+            return FORCE_CHANNEL
+        if action in ("addadmin", "removeadmin", "ban", "unban"):
+            if action in ("addadmin", "removeadmin", "ban", "unban") and not owner(uid):
+                return await q.answer("Main owner only.", show_alert=True)
+            context.user_data["manage_action"] = action
+            prompts = {
+                "addadmin": "Send Telegram numeric ID to make admin:",
+                "removeadmin": "Send Telegram numeric ID to remove admin:",
+                "ban": "Send Telegram numeric ID to ban:",
+                "unban": "Send Telegram numeric ID to unban:"
+            }
+            await q.message.reply_text(prompts[action] + "\\n/cancel to stop.")
+            return MANAGE_ID
+        if action=="users":
+            with connect() as c:
+                rows = c.execute("SELECT user_id, first_name, username FROM users ORDER BY joined_at DESC LIMIT 100").fetchall()
+                total = c.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+            lines = [f"👥 <b>ALL USERS</b> — {total} total (latest 100)"]
+            for user_id, first, username in rows:
+                lines.append(f"\\n<code>{user_id}</code> — {escape(first or '')} (@{escape(username or 'no_username')})")
+            await q.message.reply_text("\\n".join(lines), parse_mode=ParseMode.HTML)
+            return
         if action=="add":
             context.user_data["flow"]="add"
             context.user_data["draft"]={}
@@ -250,134 +368,4 @@ async def home_cb(update: Update, context: ContextTypes.DEFAULT_TYPE):
         tid=int(data.split(":")[1])
         with connect() as c:
             c.execute("DELETE FROM tools WHERE id=?",(tid,))
-        await q.edit_message_text("🗑 Tool deleted successfully.",reply_markup=admin_kb())
-
-async def add_name(update, context):
-    if not admin(update.effective_user.id): return ConversationHandler.END
-    context.user_data["draft"]["name"]=update.message.text.strip()
-    await update.message.reply_text("Send a short description:")
-    return ADD_DESC
-
-async def add_desc(update, context):
-    context.user_data["draft"]["desc"]=update.message.text.strip()
-    cats=categories()
-    rows=[[InlineKeyboardButton(name,callback_data=f"choosecat:{cid}")] for cid,name in cats]
-    await update.message.reply_text("Choose a category:",reply_markup=InlineKeyboardMarkup(rows))
-    return ADD_URL
-
-async def choose_category(update, context):
-    q=update.callback_query
-    await q.answer()
-    if not admin(q.from_user.id): return ConversationHandler.END
-    context.user_data["draft"]["cat"]=int(q.data.split(":")[1])
-    await q.message.reply_text("Now send the tool's official URL (must start with https://):")
-    return ADD_URL
-
-async def add_url(update, context):
-    url=update.message.text.strip()
-    if not valid_url(url):
-        await update.message.reply_text("Invalid link. Send a URL starting with https://")
-        return ADD_URL
-    d=context.user_data["draft"]
-    with connect() as c:
-        c.execute("INSERT INTO tools(category_id,name,description,url) VALUES(?,?,?,?)",
-                  (d["cat"],d["name"],d["desc"],url))
-    context.user_data.pop("draft",None)
-    await update.message.reply_text("✅ Tool added successfully!",reply_markup=admin_kb())
-    return ConversationHandler.END
-
-async def edit_name(update, context):
-    old=context.user_data["edit_old"]
-    context.user_data["edit_new"]=[old[0] if update.message.text.strip()=="-" else update.message.text.strip(),
-                                   old[1],old[2],old[3]]
-    await update.message.reply_text("Send new description, or - to keep it:")
-    return EDIT_DESC
-
-async def edit_desc(update, context):
-    val=update.message.text.strip()
-    if val!="-": context.user_data["edit_new"][1]=val
-    await update.message.reply_text("Send new URL, or - to keep it:")
-    return EDIT_URL
-
-async def edit_url(update, context):
-    val=update.message.text.strip()
-    if val!="-":
-        if not valid_url(val):
-            await update.message.reply_text("Invalid URL. Send https:// link or - to keep current:")
-            return EDIT_URL
-        context.user_data["edit_new"][2]=val
-    name,desc,url,cat=context.user_data["edit_new"]
-    with connect() as c:
-        c.execute("UPDATE tools SET name=?,description=?,url=?,category_id=? WHERE id=?",
-                  (name,desc,url,cat,context.user_data["edit_id"]))
-    context.user_data.pop("edit_new",None)
-    await update.message.reply_text("✅ Tool updated successfully!",reply_markup=admin_kb())
-    return ConversationHandler.END
-
-async def add_category(update, context):
-    if not admin(update.effective_user.id): return ConversationHandler.END
-    name=update.message.text.strip()
-    try:
-        with connect() as c: c.execute("INSERT INTO categories(name) VALUES(?)",(name,))
-        await update.message.reply_text("✅ Category added.",reply_markup=admin_kb())
-    except sqlite3.IntegrityError:
-        await update.message.reply_text("That category already exists.")
-    return ConversationHandler.END
-
-async def cancel(update, context):
-    context.user_data.pop("draft",None)
-    await update.message.reply_text("Cancelled.")
-    return ConversationHandler.END
-
-async def tools_cmd(update, context):
-    remember_user(update)
-    await update.message.reply_text("🧰 Choose a category:",reply_markup=InlineKeyboardMarkup([
-        [InlineKeyboardButton("OPEN TOOLS",callback_data="categories:0")],
-        [InlineKeyboardButton("MAIN MENU",callback_data="home")]]))
-
-async def admin_cmd(update, context):
-    if not admin(update.effective_user.id):
-        return await update.message.reply_text("⛔ Owner only.")
-    await update.message.reply_text("👑 <b>OWNER ADMIN PANEL</b>",parse_mode=ParseMode.HTML,reply_markup=admin_kb())
-
-def valid_url(url):
-    try:
-        p=urlparse(url)
-        return p.scheme in ("https","http") and bool(p.netloc)
-    except Exception:
-        return False
-
-def main():
-    if not TOKEN or TOKEN == "PASTE_BOT_TOKEN_HERE":
-        raise RuntimeError("Set BOT_TOKEN in config.py first.")
-    if ADMIN_ID <= 0:
-        raise RuntimeError("Set your numeric Telegram ADMIN_ID in config.py.")
-    init_db()
-    app=Application.builder().token(TOKEN).build()
-
-    conv=ConversationHandler(
-        entry_points=[CallbackQueryHandler(home_cb,pattern=r"^adm:(add|category)$"),
-                      CallbackQueryHandler(home_cb,pattern=r"^pickedit:\d+$")],
-        states={
-            ADD_NAME:[MessageHandler(filters.TEXT & ~filters.COMMAND,add_name)],
-            ADD_DESC:[MessageHandler(filters.TEXT & ~filters.COMMAND,add_desc)],
-            ADD_URL:[CallbackQueryHandler(choose_category,pattern=r"^choosecat:\d+$"),
-                     MessageHandler(filters.TEXT & ~filters.COMMAND,add_url)],
-            EDIT_NAME:[MessageHandler(filters.TEXT & ~filters.COMMAND,edit_name)],
-            EDIT_DESC:[MessageHandler(filters.TEXT & ~filters.COMMAND,edit_desc)],
-            EDIT_URL:[MessageHandler(filters.TEXT & ~filters.COMMAND,edit_url)],
-            CAT_NAME:[MessageHandler(filters.TEXT & ~filters.COMMAND,add_category)],
-        },
-        fallbacks=[CommandHandler("cancel",cancel)],
-        per_user=True, per_chat=True,
-    )
-    app.add_handler(CommandHandler("start",start))
-    app.add_handler(CommandHandler("myid",myid))
-    app.add_handler(CommandHandler("tools",tools_cmd))
-    app.add_handler(CommandHandler("admin",admin_cmd))
-    app.add_handler(conv)
-    app.add_handler(CallbackQueryHandler(home_cb))
-    app.run_polling(allowed_updates=Update.ALL_TYPES)
-
-if __name__=="__main__":
-    main()
+        await q.edit_message_text("🗑 Tool deleted success
