@@ -342,6 +342,25 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await send_stored_file(query, row)
 
 
+async def admin_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Open the admin panel; this also fixes the undefined admin_command handler."""
+    user_id = update.effective_user.id
+    if not is_admin(user_id):
+        await update.effective_message.reply_text("⛔ Admin only.")
+        return
+
+    keyboard = InlineKeyboardMarkup([
+        [InlineKeyboardButton("📤 Upload File", callback_data="admin:upload")],
+        [InlineKeyboardButton("📁 Manage / Browse Files", callback_data="admin:files")],
+        [InlineKeyboardButton("📊 Store Statistics", callback_data="admin:stats")],
+        [InlineKeyboardButton("🏠 Home", callback_data="admin:home")],
+    ])
+    await update.effective_message.reply_text(
+        "🛠️ ADMIN PANEL\\nChoose an action:",
+        reply_markup=keyboard
+    )
+
+
 async def stats_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_admin(update.effective_user.id):
         await update.message.reply_text("⛔ Admin only.")
@@ -395,6 +414,8 @@ async def text_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
             )
     elif text == "📊 Store Stats":
         await stats_command(update, context)
+    elif text == "🛠 Admin Panel":
+        await admin_command(update, context)
 
 
 def main():
