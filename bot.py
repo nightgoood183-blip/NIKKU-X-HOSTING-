@@ -17,7 +17,7 @@ from telegram.ext import (
 # Set BOT_TOKEN and ADMIN_IDS in your hosting environment.
 # Example:
 # BOT_TOKEN = "123456:ABC..."
-# ADMIN_IDS = "123456789,987654321"
+# ADMIN_IDS = "9260949324,7431977992"
 # =========================================================
 BOT_TOKEN = os.getenv("BOT_TOKEN", "PASTE_BOT_TOKEN_HERE")
 ADMIN_IDS_RAW = os.getenv("ADMIN_IDS", "PASTE_ADMIN_ID_HERE")
