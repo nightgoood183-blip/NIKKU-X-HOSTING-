@@ -83,7 +83,7 @@ def main_keyboard(user_id: int):
         [KeyboardButton("ℹ️ Help")]
     ]
     if is_admin(user_id):
-        rows.append([KeyboardButton("📤 Upload Instructions"), KeyboardButton("📊 Store Stats")])
+        rows.append([KeyboardButton("🛠 Admin Panel")])
     return ReplyKeyboardMarkup(rows, resize_keyboard=True)
 
 
@@ -295,6 +295,31 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await query.answer()
     data = query.data or ""
 
+    if data.startswith("admin:"):
+        if not is_admin(query.from_user.id):
+            await query.answer("Admin only.", show_alert=True)
+            return
+        action = data.split(":", 1)[1]
+        if action == "upload":
+            await query.message.reply_text(
+                "📤 File upload karne ke liye ab isi bot chat me document, photo, video ya audio direct bhejo.\\n"
+                "Caption optional hai; caption file ka title banega. Upload hote hi store me add ho jayegi."
+            )
+        elif action == "files":
+            await show_files(update, context, 0)
+        elif action == "stats":
+            with db() as con:
+                total_files = con.execute("SELECT COUNT(*) FROM files").fetchone()[0]
+                total_users = con.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+                total_size = con.execute("SELECT COALESCE(SUM(file_size),0) FROM files").fetchone()[0]
+            await query.message.reply_text(
+                f"📊 Store Statistics\\n\\n📁 Files: {total_files}\\n"
+                f"👥 Users: {total_users}\\n💾 Uploaded size: {total_size / (1024*1024):.2f} MB"
+            )
+        elif action == "home":
+            await query.message.reply_text("🏠 Main menu ke liye /start bhejo.")
+        return
+
     if data.startswith("page:"):
         try:
             page = max(0, int(data.split(":", 1)[1]))
@@ -383,6 +408,7 @@ def main():
 
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("help", help_command))
+    app.add_handler(CommandHandler("admin", admin_command))
     app.add_handler(CommandHandler("files", files_command))
     app.add_handler(CommandHandler("search", search_command))
     app.add_handler(CommandHandler("stats", stats_command))
